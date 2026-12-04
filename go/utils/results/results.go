@@ -23,6 +23,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"time"
+
+	"github.com/Trones21/noCRUD/go/utils/apiclient"
 )
 
 // Schema identifies the format. Bump it when the shape changes so consumers can
@@ -59,6 +61,9 @@ type Flow struct {
 	Summary string `json:"summary"`
 	// Error is the failure message, when there was one.
 	Error string `json:"error,omitempty"`
+	// LastExchange is the failed flow's last request and response: headers,
+	// cookies and bodies exactly as sent, nothing masked. Only on failures.
+	LastExchange *apiclient.Exchange `json:"last_exchange,omitempty"`
 }
 
 // Counts summarises the run. The share skill reports these rather than the

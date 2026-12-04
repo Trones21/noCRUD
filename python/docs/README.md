@@ -109,6 +109,12 @@ body). Nothing is masked — it's for dev/test backends, and the CSRF header you
 actually sent is often what you're debugging. The level travels in
 `NOCRUD_VERBOSE`, so parallel workers inherit it and you can set it yourself.
 
+**Results as JSON.** `--json PATH` writes the run's results in a schema shared
+with the Go runner (documented in [`go/Readme.md`](../../go/Readme.md#machine-readable-results)).
+A failed flow's entry includes `last_exchange` — its last request and response,
+unmasked, bodies capped at 64 KiB — so a CI failure can be read without
+re-running it with `-vv`.
+
 ### ⚡ Execution Modes
 
 The test runner supports both **parallel** and **serial** modes:

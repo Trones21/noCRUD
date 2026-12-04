@@ -107,6 +107,10 @@ type Result struct {
 	// Output is the flow's captured log, in parallel mode. Empty in serial
 	// mode, where it went straight to the terminal.
 	Output string
+	// LastExchange is the last request the flow made and its response, kept
+	// only when the flow failed — the first thing you'd want to see from a
+	// CI run you can't easily repeat.
+	LastExchange *apiclient.Exchange
 }
 
 // Failed reports whether the flow errored.
@@ -242,6 +246,7 @@ func execFlow(ctx context.Context, flow nocrud.Flow, env *nocrud.Env, out io.Wri
 		if r := recover(); r != nil {
 			result.Err = asError(r)
 			result.Formatted = "Fail: " + result.Err.Error()
+			result.LastExchange = c.LastExchange()
 			reportFailure(out, flow.Name, result.Err, debug.Stack())
 		}
 	}()
@@ -253,6 +258,7 @@ func execFlow(ctx context.Context, flow nocrud.Flow, env *nocrud.Env, out io.Wri
 	result.Err = err
 	result.Formatted = format(value, err)
 	if err != nil {
+		result.LastExchange = c.LastExchange()
 		reportFailure(out, flow.Name, err, nil)
 	}
 	return result

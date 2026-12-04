@@ -33,7 +33,7 @@ def strip_ansi(text: str) -> str:
     return _ANSI.sub("", str(text))
 
 
-def flow_record(name: str, kind: str, summary, ms: float) -> dict:
+def flow_record(name: str, kind: str, summary, ms: float, last_exchange=None) -> dict:
     """One flow's outcome, normalized.
 
     A flow fails by raising, and both runners turn that into a summary starting
@@ -43,13 +43,18 @@ def flow_record(name: str, kind: str, summary, ms: float) -> dict:
     `summary` either way.
     """
     text = strip_ansi(summary)
-    return {
+    record = {
         "name": name,
         "kind": kind,
         "ok": not text.startswith("Fail:"),
         "ms": round(ms, 6),
         "summary": text,
     }
+    # The failed flow's last request and response (utils/exchange.py). Only on
+    # failures, so a passing run's file stays a small pass/fail record.
+    if not record["ok"] and last_exchange:
+        record["last_exchange"] = last_exchange
+    return record
 
 
 def runner_sha() -> str:

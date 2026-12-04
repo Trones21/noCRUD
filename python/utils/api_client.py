@@ -1,7 +1,7 @@
 import time
 
 import requests
-from utils import verbose
+from utils import exchange, verbose
 from utils.fixtures import get_fixture_by_index
 from utils.decorators import with_perf, with_stack_trace
 import json
@@ -99,8 +99,16 @@ class APIClient:
         )
         settings.update(kwargs)
         start = time.perf_counter()
-        response = self.session.send(prepared, **settings)
-        verbose.print_response(response, (time.perf_counter() - start) * 1000)
+        try:
+            response = self.session.send(prepared, **settings)
+        except requests.exceptions.RequestException as e:
+            exchange.record(
+                prepared, None, (time.perf_counter() - start) * 1000, error=e
+            )
+            raise
+        elapsed_ms = (time.perf_counter() - start) * 1000
+        exchange.record(prepared, response, elapsed_ms)
+        verbose.print_response(response, elapsed_ms)
         return response
 
     def login(self, username, password):

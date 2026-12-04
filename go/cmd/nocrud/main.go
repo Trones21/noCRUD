@@ -192,11 +192,12 @@ func writeResults(opts options, rs []runners.Result, passed bool, startedAt stri
 
 	for _, r := range rs {
 		flow := results.Flow{
-			Name:    r.Flow.Name,
-			Kind:    string(r.Flow.Kind),
-			OK:      !r.Failed(),
-			MS:      float64(r.Duration.Nanoseconds()) / 1e6,
-			Summary: results.StripANSI(r.Formatted),
+			Name:         r.Flow.Name,
+			Kind:         string(r.Flow.Kind),
+			OK:           !r.Failed(),
+			MS:           float64(r.Duration.Nanoseconds()) / 1e6,
+			Summary:      results.StripANSI(r.Formatted),
+			LastExchange: r.LastExchange,
 		}
 		if r.Err != nil {
 			flow.Error = r.Err.Error()

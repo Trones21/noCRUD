@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sync"
 
 	"github.com/Trones21/noCRUD/go/utils/apiclient"
 	"github.com/Trones21/noCRUD/go/utils/dbclient"
@@ -36,6 +37,11 @@ type Ctx struct {
 
 	// db is opened by Setup and closed by Close.
 	db *dbclient.Client
+
+	// last is the most recent request any of this flow's clients made. A
+	// flow may drive clients from several goroutines, hence the lock.
+	lastMu sync.Mutex
+	last   *apiclient.Exchange
 }
 
 // NewCtx builds a flow context. The runner calls this; a flow never has to.
@@ -95,10 +101,27 @@ func (c *Ctx) Close() {
 // collector.
 func (c *Ctx) clientOptions() apiclient.Options {
 	return apiclient.Options{
-		BaseURL: c.Env.BaseURL(),
-		Out:     c.out,
-		Perf:    c.perf,
+		BaseURL:    c.Env.BaseURL(),
+		Out:        c.out,
+		Perf:       c.perf,
+		OnExchange: c.recordExchange,
 	}
+}
+
+func (c *Ctx) recordExchange(ex apiclient.Exchange) {
+	c.lastMu.Lock()
+	defer c.lastMu.Unlock()
+	c.last = &ex
+}
+
+// LastExchange is the most recent request this flow's clients made, and its
+// response — nil if it made none. When a flow fails, the runner puts this in
+// the --json results: usually it's the request that failed, and when the
+// failure was an assertion instead, it's the last thing the backend said.
+func (c *Ctx) LastExchange() *apiclient.Exchange {
+	c.lastMu.Lock()
+	defer c.lastMu.Unlock()
+	return c.last
 }
 
 // NewClient returns a client for this flow's backend, not logged in.

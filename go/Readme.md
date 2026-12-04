@@ -148,6 +148,24 @@ Useful for a CI step that wants to key off a specific flow rather than parse
 terminal output. `ok` reflects whether the flow *raised* — a CRUD flow reporting
 `U:✘` did not raise, so it stays `ok: true` with the tick visible in `summary`.
 
+A failed flow also carries `last_exchange`: the last request it made and what
+came back, so a CI failure can be read without re-running it with `-vv`.
+
+```json
+{ "name": "pitch_lock_after_interactions", "ok": false, "error": "403 ...",
+  "last_exchange": {
+    "request":  { "method": "PUT", "url": "...", "headers": { "X-Csrftoken": "..." }, "body": "..." },
+    "response": { "status": 403, "reason": "Forbidden", "headers": { }, "body": "{\"detail\":...}" },
+    "ms": 12.4 } }
+```
+
+Usually that's the request that failed; when the failure was an assertion, it's
+the last thing the backend said. Headers, cookies and bodies are exactly as
+sent, nothing masked; each body is capped at 64 KiB. If the backend couldn't be
+reached, `response` is `null` and `error` says why. Passing flows carry
+nothing, so a green run's file stays small. Mind where the file goes: in a
+public repo, CI artifacts are public.
+
 **This file is local and is not anonymized.** Flow names are usually your
 endpoint names, and endpoint names are usually your domain model. If you want to
 share run data with the project, use the `nocrud-share-results` skill, which
