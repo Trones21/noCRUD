@@ -21,6 +21,8 @@ import (
 	"net/http/cookiejar"
 	"net/url"
 	"os"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -50,6 +52,13 @@ type Options struct {
 	// defaults: the csrftoken cookie, echoed back as X-CSRFToken.
 	CSRFCookie string
 	CSRFHeader string
+	// Verbose prints traffic to Out: 1 every request (method, URL, headers
+	// with cookies, body), 2 every response as well. Zero means whatever
+	// NOCRUD_VERBOSE says, which is how the runner's -v/-vv reach every
+	// client without each flow passing it along. Nothing is masked: this is
+	// for dev and test backends, where the CSRF header or session cookie you
+	// actually sent is often the thing you're debugging.
+	Verbose int
 }
 
 // Client is one API session.
@@ -63,6 +72,7 @@ type Client struct {
 	csrfCookie string
 	csrfHeader string
 	headers    http.Header
+	verbose    int
 }
 
 // New builds a client with its own cookie jar.
@@ -97,7 +107,13 @@ func New(opts Options) (*Client, error) {
 		csrfHeader = "X-CSRFToken"
 	}
 
+	verbose := opts.Verbose
+	if verbose == 0 {
+		verbose, _ = strconv.Atoi(os.Getenv("NOCRUD_VERBOSE"))
+	}
+
 	return &Client{
+		verbose:    verbose,
 		BaseURL:    baseURL,
 		http:       &http.Client{Jar: jar, Timeout: timeout},
 		out:        out,
@@ -351,10 +367,16 @@ func NewWithNewRandomUser(opts Options) (*Client, error) {
 
 // do performs one request: encode, send, decode, and report a non-2xx as an
 // *HTTPError with the body attached.
+//
+// Every method on Client goes through here, so it's the one place that sees
+// each request and response whole: where -v/-vv print them, and the place to
+// hook in anything else that should apply to every call.
 func (c *Client) do(method, url string, body any) (jsonx.Value, time.Duration, error) {
 	var reader io.Reader
+	var encoded []byte
 	if body != nil {
-		encoded, err := json.Marshal(body)
+		var err error
+		encoded, err = json.Marshal(body)
 		if err != nil {
 			return jsonx.Invalid(err), 0, fmt.Errorf("encoding request body: %w", err)
 		}
@@ -372,6 +394,9 @@ func (c *Client) do(method, url string, body any) (jsonx.Value, time.Duration, e
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
+	if c.verbose >= 1 {
+		c.printRequest(req, encoded)
+	}
 
 	start := time.Now()
 	res, err := c.http.Do(req)
@@ -384,6 +409,9 @@ func (c *Client) do(method, url string, body any) (jsonx.Value, time.Duration, e
 	elapsed := time.Since(start)
 	if err != nil {
 		return jsonx.Invalid(err), elapsed, err
+	}
+	if c.verbose >= 2 {
+		c.printResponse(res, raw, elapsed)
 	}
 
 	// Refresh the CSRF header whenever the backend rotates the cookie.
@@ -408,6 +436,47 @@ func (c *Client) do(method, url string, body any) (jsonx.Value, time.Duration, e
 		return jsonx.New(nil), elapsed, nil
 	}
 	return jsonx.Unmarshal(raw), elapsed, nil
+}
+
+// printRequest shows a request as it will go out, including the cookies the
+// jar is about to attach (http.Client adds those to its own copy, so they
+// aren't on req yet).
+func (c *Client) printRequest(req *http.Request, body []byte) {
+	fmt.Fprintf(c.out, "→ %s %s\n", req.Method, req.URL)
+	h := req.Header.Clone()
+	if cookies := c.http.Jar.Cookies(req.URL); len(cookies) > 0 {
+		parts := make([]string, len(cookies))
+		for i, ck := range cookies {
+			parts[i] = ck.Name + "=" + ck.Value
+		}
+		h.Set("Cookie", strings.Join(parts, "; "))
+	}
+	printHeaders(c.out, h)
+	if len(body) > 0 {
+		fmt.Fprintf(c.out, "    %s\n", body)
+	}
+}
+
+func (c *Client) printResponse(res *http.Response, body []byte, elapsed time.Duration) {
+	fmt.Fprintf(c.out, "← %s (%.2f ms)\n", res.Status, float64(elapsed.Nanoseconds())/1e6)
+	printHeaders(c.out, res.Header)
+	if len(body) > 0 {
+		fmt.Fprintf(c.out, "    %s\n", bytes.TrimRight(body, "\n"))
+	}
+	fmt.Fprintln(c.out)
+}
+
+func printHeaders(w io.Writer, h http.Header) {
+	keys := make([]string, 0, len(h))
+	for k := range h {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		for _, v := range h[k] {
+			fmt.Fprintf(w, "    %s: %s\n", k, v)
+		}
+	}
 }
 
 // record prints the inline timing and persists it for regression tracking.

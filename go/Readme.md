@@ -80,19 +80,47 @@ go run ./cmd/initdb          # create and migrate a database
 
 | Flag                        | Effect                                                     |
 | --------------------------- | ---------------------------------------------------------- |
-| `-f`, `--flows`             | Run named flows. Repeat the flag or comma-separate          |
-| `-crud`                     | Run every CRUD flow                                         |
-| `-req`, `--request_flows`   | Run every request flow                                      |
-| `-coll`, `--collected`      | Run everything registered                                   |
-| `-l`, `--list`              | List registered flows and exit                              |
+| `-f`, `--flows PATTERN`     | Select flows whose name matches a regex (see below)         |
+| `-x`, `--exclude PATTERN`   | Drop flows whose name matches a regex                       |
+| `-crud`                     | Limit the selection to CRUD flows                           |
+| `-req`, `--request_flows`   | Limit the selection to request flows                        |
+| `-coll`, `--collected`      | Select everything registered                                |
+| `-l`, `--list`              | List the selection instead of running it (all flows if none)|
+| `-v`, `-vv`                 | Print every request; `-vv` adds every response              |
 | `-s`, `--serial`            | Run against a backend you started yourself, printing live   |
 | `-j`, `--jobs`              | Max flows at once in parallel mode (default GOMAXPROCS)     |
 | `--perf`                    | Persist timings and compare against the baseline            |
 | `--threshold`, `--metric`   | Regression gate: percent, and `mean` / `p95` / `p99`        |
 | `--json <path>`             | Also write machine-readable results (see below)             |
 
-One of `-f`, `-crud`, `-req`, `-coll` or `-l` is required — there is no default
-that runs something you didn't ask for.
+One of `-f`, `-x`, `-crud`, `-req`, `-coll` or `-l` is required — there is no
+default that runs something you didn't ask for.
+
+#### Selecting flows
+
+`-f` and `-x` take regular expressions matched **anywhere** in a flow's name,
+as `go test -run` does: `-f pitch` selects every flow with "pitch" in its name,
+`-f '^pitch$'` exactly one. Several patterns (repeated, or comma-separated) are
+OR'd. Scope flags combine with them: `-req -f pitch` is the request flows
+matching `pitch`.
+
+The same flags drive `-l`, so preview a selection, then drop `-l` to run it:
+
+```bash
+go run ./cmd/nocrud -l -f 'pitch|vote' -x lock   # what would run?
+go run ./cmd/nocrud    -f 'pitch|vote' -x lock   # run exactly that
+```
+
+Patterns are the same in the Python runner as long as you stay in the syntax
+both engines share — Go's RE2 has no lookarounds or backreferences.
+
+#### Seeing the traffic
+
+`-v` prints every request as it goes out — method, URL, headers including the
+cookies the jar attaches, and body. `-vv` adds every response: status, timing,
+headers, body. Nothing is masked: this is for dev and test backends, and the
+CSRF header or session cookie you actually sent is often the thing you're
+debugging. The level travels in `NOCRUD_VERBOSE`, so setting that works too.
 
 `-j` caps concurrency for the sake of the *backend and database*, not the
 runner. Flows are goroutines here, so the runner itself is nearly free; each

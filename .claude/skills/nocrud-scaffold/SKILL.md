@@ -250,7 +250,9 @@ Keep the Framework Adapter table above updated when you add one.
   baseline for regression tracking — see `python/docs/PERF.md`. The two write
   the same schema and the same op names, so a baseline captured by one runner
   can be compared by the other.
-- The runner flags are the same in both: `-f`/`--flows`, `-crud`,
-  `-req`/`--request_flows`, `-coll`/`--collected`, `-l`/`--list`,
+- The runner flags are the same in both: `-f`/`--flows` and `-x`/`--exclude`
+  (regexes matched anywhere in a flow name; `^name$` for an exact one), `-crud`,
+  `-req`/`--request_flows`, `-coll`/`--collected`, `-l`/`--list` (lists the
+  selection instead of running it), `-v`/`-vv` (print requests / and responses),
   `-s`/`--serial`, `--perf`. Invocation differs — `python noCRUD.py <flags>`
   vs `go run ./cmd/nocrud <flags>`.

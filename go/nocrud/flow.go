@@ -15,6 +15,7 @@ package nocrud
 
 import (
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -187,4 +188,54 @@ func quoteAll(values []string) []string {
 		out[i] = fmt.Sprintf("%q", v)
 	}
 	return out
+}
+
+// Match filters flows by name with regular expressions — the selection behind
+// -f and -x.
+//
+// A pattern matches anywhere in the name, as with `go test -run` and grep:
+// "pitch" selects every flow with pitch in its name, "^pitch$" exactly one. A
+// flow is kept when it matches any include pattern (or there are none) and no
+// exclude pattern. Order is preserved.
+//
+// The Python runner applies the same rules, so a pattern written in the RE2
+// syntax both engines share selects the same flows in either.
+func Match(flows []Flow, include, exclude []string) ([]Flow, error) {
+	inc, err := compileAll(include, "-f")
+	if err != nil {
+		return nil, err
+	}
+	exc, err := compileAll(exclude, "-x")
+	if err != nil {
+		return nil, err
+	}
+
+	var out []Flow
+	for _, f := range flows {
+		if (len(inc) == 0 || matchesAny(f.Name, inc)) && !matchesAny(f.Name, exc) {
+			out = append(out, f)
+		}
+	}
+	return out, nil
+}
+
+func compileAll(patterns []string, flag string) ([]*regexp.Regexp, error) {
+	out := make([]*regexp.Regexp, 0, len(patterns))
+	for _, p := range patterns {
+		re, err := regexp.Compile(p)
+		if err != nil {
+			return nil, fmt.Errorf("%s %q is not a valid regular expression: %v", flag, p, err)
+		}
+		out = append(out, re)
+	}
+	return out, nil
+}
+
+func matchesAny(name string, res []*regexp.Regexp) bool {
+	for _, re := range res {
+		if re.MatchString(name) {
+			return true
+		}
+	}
+	return false
 }

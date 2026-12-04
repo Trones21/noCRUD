@@ -43,6 +43,8 @@ type options struct {
 	perf     bool
 	jobs     int
 	flows    stringList
+	exclude  stringList
+	verbose  int
 	crud     bool
 	request  bool
 	all      bool
@@ -59,18 +61,36 @@ func main() {
 func run() int {
 	opts := parseFlags()
 
-	// ---------------------------------------------------------------
-	// Options that don't run any flows
-	// ---------------------------------------------------------------
-	if opts.list {
-		listFlows(os.Stdout)
-		return 0
-	}
-
 	selected, err := selectFlows(opts)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 2
+	}
+
+	// ---------------------------------------------------------------
+	// Options that don't run any flows
+	// ---------------------------------------------------------------
+	if opts.list {
+		if !opts.anythingSelected() {
+			listFlows(os.Stdout)
+			return 0
+		}
+		if len(selected) == 0 {
+			fmt.Println("No flows match that selection.")
+			return 1
+		}
+		fmt.Print(listing(selected, true))
+		return 0
+	}
+	if len(selected) == 0 {
+		fmt.Fprintf(os.Stderr, "No flows match that selection. Registered flows:\n%s", flowListing())
+		return 2
+	}
+
+	if opts.verbose > 0 {
+		// The API client reads this, the same variable the Python runner's
+		// workers inherit, so it also works without the flag.
+		os.Setenv("NOCRUD_VERBOSE", fmt.Sprint(opts.verbose))
 	}
 
 	// ---------------------------------------------------------------
@@ -199,32 +219,30 @@ func runnerSHA() string {
 	return strings.TrimSpace(string(out))
 }
 
-// selectFlows resolves the mutually exclusive selection flags into the flows to
-// run.
+func (o options) anythingSelected() bool {
+	return len(o.flows) > 0 || len(o.exclude) > 0 || o.crud || o.request || o.all
+}
+
+// selectFlows narrows the registered flows to the ones a run (or a listing)
+// covers: the scope flags pick the pool (-crud and -req together mean both;
+// none of them, or -coll, means every flow), then -f keeps the names matching
+// any of its patterns and -x drops the names matching any of its.
 func selectFlows(opts options) ([]nocrud.Flow, error) {
-	chosen := 0
-	for _, set := range []bool{len(opts.flows) > 0, opts.crud, opts.request, opts.all} {
-		if set {
-			chosen++
-		}
-	}
-	switch {
-	case chosen == 0:
-		return nil, fmt.Errorf("one of -f/--flows, -crud, -req/--request_flows, -coll/--collected or -l/--list is required\n\nRegistered flows:\n%s", flowListing())
-	case chosen > 1:
-		return nil, fmt.Errorf("-f/--flows, -crud, -req/--request_flows and -coll/--collected are mutually exclusive")
+	if !opts.anythingSelected() && !opts.list {
+		return nil, fmt.Errorf("nothing selected: give -f PATTERN, -x PATTERN, -crud, -req or -coll (add -l to preview what a selection picks)\n\nRegistered flows:\n%s", flowListing())
 	}
 
-	switch {
-	case len(opts.flows) > 0:
-		return nocrud.Select(opts.flows)
-	case opts.crud:
-		return requireNonEmpty(nocrud.ByKind(nocrud.CRUD), "crud")
-	case opts.request:
-		return requireNonEmpty(nocrud.ByKind(nocrud.Request), "request")
-	default:
-		return requireNonEmpty(nocrud.All(), "registered")
+	pool := nocrud.All()
+	if !opts.all && (opts.crud || opts.request) {
+		pool = nil
+		if opts.crud {
+			pool = append(pool, nocrud.ByKind(nocrud.CRUD)...)
+		}
+		if opts.request {
+			pool = append(pool, nocrud.ByKind(nocrud.Request)...)
+		}
 	}
+	return nocrud.Match(pool, opts.flows, opts.exclude)
 }
 
 func requireNonEmpty(flows []nocrud.Flow, kind string) ([]nocrud.Flow, error) {
@@ -251,8 +269,21 @@ func listFlows(w io.Writer) {
 }
 
 func flowListing() string {
+	return listing(nocrud.All(), false)
+}
+
+// listing groups flows by kind. hideEmpty drops a kind with nothing selected,
+// which is noise when you're previewing a filter.
+func listing(flows []nocrud.Flow, hideEmpty bool) string {
+	byKind := map[nocrud.Kind][]nocrud.Flow{}
+	for _, f := range flows {
+		byKind[f.Kind] = append(byKind[f.Kind], f)
+	}
 	var b strings.Builder
 	writeGroup := func(title string, flows []nocrud.Flow) {
+		if hideEmpty && len(flows) == 0 {
+			return
+		}
 		fmt.Fprintf(&b, "\n%s:\n", title)
 		if len(flows) == 0 {
 			fmt.Fprintln(&b, "  (none)")
@@ -266,8 +297,8 @@ func flowListing() string {
 			}
 		}
 	}
-	writeGroup("CRUD FLOWS", nocrud.ByKind(nocrud.CRUD))
-	writeGroup("REQUEST FLOWS", nocrud.ByKind(nocrud.Request))
+	writeGroup("CRUD FLOWS", byKind[nocrud.CRUD])
+	writeGroup("REQUEST FLOWS", byKind[nocrud.Request])
 	return b.String()
 }
 
@@ -296,12 +327,22 @@ func parseFlags() options {
 
 	boolVar(&opts.serial, "Run flows serially, against an app you started yourself", "s", "serial")
 	boolVar(&opts.perf, "Persist request timings for this run and compare against the baseline", "perf")
-	boolVar(&opts.crud, "Run all crud flows", "crud")
-	boolVar(&opts.request, "Run all request flows", "req", "request_flows")
-	boolVar(&opts.all, "Run every registered flow", "coll", "collected")
-	boolVar(&opts.list, "List all flows", "l", "list")
-	flag.Var(&opts.flows, "f", "Name(s) of the flow(s) to run — repeat the flag or comma-separate")
-	flag.Var(&opts.flows, "flows", "Name(s) of the flow(s) to run — repeat the flag or comma-separate")
+	boolVar(&opts.crud, "Limit the selection to crud flows", "crud")
+	boolVar(&opts.request, "Limit the selection to request flows", "req", "request_flows")
+	boolVar(&opts.all, "Select every registered flow", "coll", "collected")
+	boolVar(&opts.list, "List the selected flows instead of running them (all flows if nothing is selected)", "l", "list")
+	const fUsage = "Select flows whose name matches the regex `PATTERN`, anywhere in the name as with go test -run (^name$ for an exact name). Repeat the flag or comma-separate"
+	flag.Var(&opts.flows, "f", fUsage)
+	flag.Var(&opts.flows, "flows", fUsage)
+	const xUsage = "Drop flows whose name matches the regex `PATTERN`. Repeat the flag or comma-separate"
+	flag.Var(&opts.exclude, "x", xUsage)
+	flag.Var(&opts.exclude, "exclude", xUsage)
+	flag.Var((*verbosity)(&opts.verbose), "v", "Print every request (method, URL, headers, body); repeat (-v -v) or use -vv to add every response")
+	flag.Var((*verbosity)(&opts.verbose), "verbose", "Same as -v")
+	flag.BoolFunc("vv", "Print every request and every response", func(string) error {
+		opts.verbose = 2
+		return nil
+	})
 	flag.IntVar(&opts.jobs, "j", 0, "Max flows running at once in parallel mode (default: GOMAXPROCS)")
 	flag.IntVar(&opts.jobs, "jobs", 0, "Max flows running at once in parallel mode (default: GOMAXPROCS)")
 	flag.Float64Var(&opts.threshld, "threshold", 20, "Perf regression threshold, in percent")
@@ -332,3 +373,16 @@ func (s *stringList) Set(value string) error {
 	}
 	return nil
 }
+
+// verbosity counts how many times -v was given, standing in for argparse's
+// action="count". IsBoolFlag lets it be passed without a value.
+type verbosity int
+
+func (v *verbosity) String() string { return fmt.Sprint(int(*v)) }
+
+func (v *verbosity) Set(string) error {
+	*v++
+	return nil
+}
+
+func (v *verbosity) IsBoolFlag() bool { return true }

@@ -198,3 +198,67 @@ func TestNewWithNewRandomUserRegistersAndLogsIn(t *testing.T) {
 		t.Errorf("created %d users, want 1", len(users))
 	}
 }
+
+func newVerboseClient(t *testing.T, drf *testutil.DRF, level int) (*apiclient.Client, *bytes.Buffer) {
+	t.Helper()
+	var out bytes.Buffer
+	client, err := apiclient.New(apiclient.Options{BaseURL: drf.BaseURL(), Out: &out, Verbose: level})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	return client, &out
+}
+
+func TestVerbosePrintsRequestAsSentUnmasked(t *testing.T) {
+	drf := testutil.NewDRF(t)
+	client, out := newVerboseClient(t, drf, 1)
+
+	if err := client.Login("var_undecided", "fixture_pass"); err != nil {
+		t.Fatalf("Login: %v", err)
+	}
+	if _, err := client.CreateObject("universe", map[string]any{"name": "Breaking Bad"}); err != nil {
+		t.Fatalf("CreateObject: %v", err)
+	}
+
+	got := out.String()
+	for _, want := range []string{
+		"→ POST " + drf.BaseURL() + "/login/",
+		`"password":"fixture_pass"`, // test credentials are shown as sent
+		"→ POST " + drf.BaseURL() + "/universe/",
+		"X-Csrftoken: ", // the header the backend will check...
+		"Cookie: ",      // ...and the cookies the jar attached
+		`{"name":"Breaking Bad"}`,
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("verbose output is missing %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "← ") {
+		t.Errorf("-v printed a response; that's -vv:\n%s", got)
+	}
+}
+
+func TestVeryVerbosePrintsResponses(t *testing.T) {
+	drf := testutil.NewDRF(t)
+	client, out := newVerboseClient(t, drf, 2)
+
+	if err := client.Login("var_undecided", "fixture_pass"); err != nil {
+		t.Fatalf("Login: %v", err)
+	}
+	if !strings.Contains(out.String(), "← 200 OK") {
+		t.Errorf("-vv did not print the response status:\n%s", out.String())
+	}
+}
+
+func TestVerboseFallsBackToEnvironment(t *testing.T) {
+	t.Setenv("NOCRUD_VERBOSE", "1")
+	drf := testutil.NewDRF(t)
+	client, out := newClient(t, drf)
+
+	if err := client.Login("var_undecided", "fixture_pass"); err != nil {
+		t.Fatalf("Login: %v", err)
+	}
+	if !strings.Contains(out.String(), "→ POST") {
+		t.Errorf("NOCRUD_VERBOSE=1 did not turn request printing on:\n%s", out.String())
+	}
+}

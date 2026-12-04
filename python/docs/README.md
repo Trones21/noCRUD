@@ -76,41 +76,38 @@ Possible Upgrade (Not Impemented): Add flag to create pre-req objects (as seen i
 
 ### Using the Runner
 
-To execute a specific flow, use the following command:
+Flows are selected with regular expressions matched **anywhere** in the name
+(like `grep` or `go test -run`). Several patterns are OR'd; `-x` drops matches.
 
 ```bash
-python noCRUD.py -f <flow-name>
+python noCRUD.py -f example_api_client                     # one flow
+python noCRUD.py -f '^actor$'                              # exactly this name
+python noCRUD.py -f example_no_sessions example_api_client # several
+python noCRUD.py -f 'pitch|vote' -x seed                   # by pattern
 ```
 
-For example:
+The scope flags pick which registry to draw from, and combine with `-f`/`-x`:
 
 ```bash
-python noCRUD.py -f example_api_client
+python noCRUD.py -crud                 # manually registered CRUD_FLOWS
+python noCRUD.py -req                  # manually registered REQUEST_FLOWS
+python noCRUD.py -coll                 # automatically collected flows
+python noCRUD.py -coll -f pitch        # collected flows matching "pitch"
 ```
 
-**Run multiple:**
+**Preview, then run.** `-l` lists what a selection picks instead of running it,
+so the habit is to check the selection and then drop `-l`:
 
 ```bash
-python noCRUD.py -f example_no_sessions example_api_client
+python noCRUD.py -l -f 'pitch|vote' -x seed
+python noCRUD.py    -f 'pitch|vote' -x seed
 ```
 
-**Run crud flows:**
-
-```bash
-python noCRUD.py -crud / --crud
-```
-
-**Run request flows (manually registered - added to the REQUEST_FLOWS dictionary) (not only crud, but rather for biz logic or whatever):**
-
-```bash
-python noCRUD.py -req / --request_flows
-```
-
-**Run request flows (collected):**
-
-```bash
-python noCRUD.py tbd -- this flag isn't implenmented yet, for now you'll have to just use -f with the flow name(s)
-```
+**See the traffic.** `-v` prints every request as sent (method, URL, headers
+including cookies, body); `-vv` adds every response (status, timing, headers,
+body). Nothing is masked — it's for dev/test backends, and the CSRF header you
+actually sent is often what you're debugging. The level travels in
+`NOCRUD_VERBOSE`, so parallel workers inherit it and you can set it yourself.
 
 ### ⚡ Execution Modes
 
@@ -190,6 +187,8 @@ You can check which flows have been registered — without running them — usin
 python noCRUD.py -l
 # or
 python noCRUD.py --list
+# or just the ones a selection picks
+python noCRUD.py -l -f pitch
 ```
 
 This helps you confirm registration worked as expected, especially when using automatic collection.

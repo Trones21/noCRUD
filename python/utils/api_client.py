@@ -1,4 +1,7 @@
+import time
+
 import requests
+from utils import verbose
 from utils.fixtures import get_fixture_by_index
 from utils.decorators import with_perf, with_stack_trace
 import json
@@ -66,10 +69,45 @@ class APIClient:
         self.session = requests.Session()
         self.username = ""
 
+    def request(self, method, url, **kwargs):
+        """Send one request. Every method below goes through here.
+
+        This is the one place that sees each request and response whole, so it's
+        where -v/-vv print them, and the place to hook in anything else that
+        should apply to every call (extra logging, retries, recording).
+        Takes the same keyword arguments as requests.Session.request.
+        """
+        prepared = self.session.prepare_request(
+            requests.Request(
+                method,
+                url,
+                params=kwargs.pop("params", None),
+                data=kwargs.pop("data", None),
+                json=kwargs.pop("json", None),
+                headers=kwargs.pop("headers", None),
+                files=kwargs.pop("files", None),
+                cookies=kwargs.pop("cookies", None),
+            )
+        )
+        verbose.print_request(prepared)
+        settings = self.session.merge_environment_settings(
+            prepared.url,
+            kwargs.pop("proxies", {}),
+            kwargs.pop("stream", None),
+            kwargs.pop("verify", None),
+            kwargs.pop("cert", None),
+        )
+        settings.update(kwargs)
+        start = time.perf_counter()
+        response = self.session.send(prepared, **settings)
+        verbose.print_response(response, (time.perf_counter() - start) * 1000)
+        return response
+
     def login(self, username, password):
         """Log in a user and set cookies and X-CSRFToken"""
         headers = {"Content-Type": "application/json"}
-        response = self.session.post(
+        response = self.request(
+            "POST",
             f"{self.base_url}/login/",
             json={"username": username, "password": password},
             headers=headers,
@@ -91,7 +129,7 @@ class APIClient:
     @with_stack_trace
     def create_object(self, endpoint, data):
         """Create an object at the specified endpoint and return the response."""
-        response = self.session.post(f"{self.base_url}/{endpoint}/", json=data)
+        response = self.request("POST", f"{self.base_url}/{endpoint}/", json=data)
         print_on_fail_status(response)
         response.raise_for_status()
         print(f"Object created: {response.json()}")
@@ -104,7 +142,7 @@ class APIClient:
         url = f"{self.base_url}/{endpoint}/"
         if object_id:
             url += f"{object_id}/"
-        response = self.session.get(url)
+        response = self.request("GET", url)
         print_on_fail_status(response)
         response.raise_for_status()
         if silent != True:
@@ -115,8 +153,8 @@ class APIClient:
     @with_stack_trace
     def update_object_by_id(self, endpoint, object_id, data):
         """Update an object by ID at the specified endpoint."""
-        response = self.session.put(
-            f"{self.base_url}/{endpoint}/{object_id}/", json=data
+        response = self.request(
+            "PUT", f"{self.base_url}/{endpoint}/{object_id}/", json=data
         )
         print_on_fail_status(response)
         response.raise_for_status()
@@ -130,7 +168,7 @@ class APIClient:
         url = f"{self.base_url}/{endpoint}/"
         if object_id:
             url += f"{object_id}/"
-        response = self.session.delete(url)
+        response = self.request("DELETE", url)
         print_on_fail_status(response)
         response.raise_for_status()
         print(f"Object with ID {object_id} deleted successfully.")
@@ -141,7 +179,7 @@ class APIClient:
     @with_stack_trace
     def get(self, endpoint, silent=False):
         """Sends GET request the specified endpoint."""
-        response = self.session.get(f"{self.base_url}/{endpoint}")
+        response = self.request("GET", f"{self.base_url}/{endpoint}")
         print_on_fail_status(response)
         response.raise_for_status()
         if silent != True:
@@ -152,7 +190,7 @@ class APIClient:
     @with_stack_trace
     def post(self, endpoint, data=None, silent=False):
         """Sends POST request to the specified endpoint."""
-        response = self.session.post(f"{self.base_url}/{endpoint}/", json=data)
+        response = self.request("POST", f"{self.base_url}/{endpoint}/", json=data)
         print_on_fail_status(response)
         response.raise_for_status()
         if silent != True:
@@ -163,7 +201,7 @@ class APIClient:
     @with_stack_trace
     def put(self, endpoint, data=None, silent=False):
         """Sends PUT request to the specified endpoint."""
-        response = self.session.put(f"{self.base_url}/{endpoint}/", json=data)
+        response = self.request("PUT", f"{self.base_url}/{endpoint}/", json=data)
         print_on_fail_status(response)
         response.raise_for_status()
         if silent != True:
@@ -174,7 +212,7 @@ class APIClient:
     @with_stack_trace
     def delete(self, endpoint, silent=False):
         """Sends DELETE request to the specified endpoint."""
-        response = self.session.delete(f"{self.base_url}/{endpoint}")
+        response = self.request("DELETE", f"{self.base_url}/{endpoint}")
         print_on_fail_status(response)
         response.raise_for_status()
         print(f"{self.username}: object/s deleted: {response}")
@@ -183,7 +221,7 @@ class APIClient:
     def cleanup_delete(self, endpoint, silent=True):
         """Delete an object by ID at the specified endpoint."""
         url = f"{self.base_url}/{endpoint}"
-        response = self.session.delete(url)
+        response = self.request("DELETE", url)
         if silent != True:
             return response
 
