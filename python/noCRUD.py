@@ -1,4 +1,6 @@
 import argparse
+import os
+import sys
 import time
 
 ### Local Utils
@@ -8,6 +10,8 @@ from utils.printing import print_group_separator
 from utils.collector import collect_flows_by_folder
 from utils import perf
 from utils import results
+from utils import selection
+
 ##### Import Manually Registered Flows
 
 ### Manually Registered
@@ -46,66 +50,118 @@ def main():
         metavar="PATH",
         help="Also write machine-readable results to this path",
     )
-    group = parser.add_mutually_exclusive_group(required=True)
-    group.add_argument(
+    parser.add_argument(
+        "-v",
+        "--verbose",
+        action="count",
+        default=0,
+        help="-v prints every request (method, URL, headers, body); -vv adds every response",
+    )
+
+    # Selection. The same flags drive --list and a real run, so you can preview
+    # exactly what will run, then drop -l to run it.
+    parser.add_argument(
         "-f",
         "--flows",
-        nargs="+",  # Allow multiple flows
-        choices=list(REQUEST_FLOWS.keys())
-        + list(CRUD_FLOWS.keys())
-        + list(collectedFlows.keys()),
-        help="The name(s) of the flow(s) to run",
+        nargs="+",
+        metavar="PATTERN",
+        help="Select flows whose name matches any of these regexes (matched anywhere "
+        "in the name, like grep or `go test -run`; use ^name$ for an exact name)",
     )
-
-    group.add_argument(
-        "-coll",
-        "--collected",
-        action="store_true",
-        help="Run all collected flows",
+    parser.add_argument(
+        "-x",
+        "--exclude",
+        nargs="+",
+        metavar="PATTERN",
+        help="Drop flows whose name matches any of these regexes",
     )
-
-    group.add_argument(
-        "-req",
-        "--request_flows",
-        action="store_true",
-        help="Run all request flows",
-    )
-
-    group.add_argument(
+    parser.add_argument(
         "-crud",
         "--crud",
         action="store_true",
-        help="Run all crud flows",
+        help="Limit the selection to crud flows",
     )
-    group.add_argument(
+    parser.add_argument(
+        "-req",
+        "--request_flows",
+        action="store_true",
+        help="Limit the selection to request flows",
+    )
+    parser.add_argument(
+        "-coll",
+        "--collected",
+        action="store_true",
+        help="Limit the selection to collected flows",
+    )
+    parser.add_argument(
         "-l",
         "--list",
         action="store_true",
-        help="List all flows",
+        help="List the selected flows instead of running them (all flows if nothing is selected)",
     )
 
     args = parser.parse_args()
 
     #####################################
+    # Selection
+    #####################################
+    groups = {
+        "crud": CRUD_FLOWS,
+        "request": REQUEST_FLOWS,
+        "collected": collectedFlows,
+    }
+    scoped = [
+        g
+        for g, on in [
+            ("crud", args.crud),
+            ("request", args.request_flows),
+            ("collected", args.collected),
+        ]
+        if on
+    ]
+    if scoped:
+        groups = {g: groups[g] for g in scoped}
+
+    something_selected = scoped or args.flows or args.exclude
+    if not something_selected and not args.list:
+        parser.error(
+            "nothing selected: give -f PATTERN, -x PATTERN, -crud, -req or -coll "
+            "(add -l to preview what a selection picks)"
+        )
+
+    try:
+        selected = selection.select(groups, args.flows, args.exclude)
+    except selection.SelectionError as e:
+        parser.error(str(e))
+
+    #####################################
     # Options that dont run any flows
     #####################################
     if args.list:
-        print("\nCRUD_FLOWS:")
-        print(*(f"\n{k}: {v}" for k, v in CRUD_FLOWS.items()))
-        print("\n\nREQUEST FLOWS:")
-        print(*(f"\n{k}: {v}" for k, v in REQUEST_FLOWS.items()))
-        print("\n\nCOLLECTED FLOWS:")
-        print(*(f"\n{k}: {v}" for k, v in collectedFlows.items()))
-        return
+        if not something_selected:
+            print_flow_listing(selected)
+            return 0
+        if selection.count(selected) == 0:
+            print("No flows match that selection.")
+            return 1
+        print_flow_listing(selected, hide_empty=True)
+        return 0
+
+    if selection.count(selected) == 0:
+        print("No flows match that selection. Registered flows:")
+        print_flow_listing(groups)
+        return 2
 
     #####################################
     # "Main"
     #####################################
 
+    if args.verbose:
+        # An env var rather than a parameter so parallel workers inherit it.
+        os.environ["NOCRUD_VERBOSE"] = str(args.verbose)
+
     perf_run_dir = None
     if args.perf:
-        import os
-
         os.environ["NOCRUD_PERF"] = "1"
         # Init in the parent so child processes (parallel mode) inherit the run id.
         run_id = perf.init_run()
@@ -124,38 +180,14 @@ def main():
         db = DBClient()
         db.reset()
 
-    # Filter and Run
+    # Run, keeping each group on the runner that understands its results
     print_group_separator("Run Flows")
-    flows_to_run = []
-    allFlows = {**REQUEST_FLOWS, **CRUD_FLOWS, **collectedFlows}
-
-    if args.request_flows:
-        flows_to_run = REQUEST_FLOWS.keys()
-        print(f"Flows to run: {flows_to_run}")
-        flows = [(name, allFlows[name]) for name in flows_to_run]
-        flow_records += request_flows_runners(flows, parallel=is_parallel)
-
-    if args.crud:
-        flows_to_run = CRUD_FLOWS.keys()
-        print(f"Flows to run: {flows_to_run}")
-        flows = [(name, allFlows[name]) for name in flows_to_run]
-        flow_records += crud_flows_runners(flows, parallel=is_parallel)
-
-    if args.collected:
-        flows_to_run = collectedFlows.keys()
-        print(f"Flows to run: {flows_to_run}")
-        flows = [(name, allFlows[name]) for name in flows_to_run]
-        flow_records += request_flows_runners(
-            flows, parallel=is_parallel, kind="collected"
-        )
-
-    if args.flows:
-        flows_to_run = args.flows  # Add explicitly specified flows
-        print(f"Flows to run: {flows_to_run}")
-        flows = [(name, allFlows[name]) for name in flows_to_run]
-        flow_records += request_flows_runners(
-            flows, parallel=is_parallel, kind="selected"
-        )
+    for group, flows in selected.items():
+        if not flows:
+            continue
+        print(f"Flows to run: {list(flows.keys())}")
+        runner = crud_flows_runners if group == "crud" else request_flows_runners
+        flow_records += runner(list(flows.items()), parallel=is_parallel, kind=group)
 
     end_time = time.perf_counter()
     print("=" * 80)
@@ -189,5 +221,22 @@ def main():
         )
 
 
+def print_flow_listing(groups, hide_empty=False):
+    titles = {
+        "crud": "CRUD FLOWS",
+        "request": "REQUEST FLOWS",
+        "collected": "COLLECTED FLOWS",
+    }
+    for group, flows in groups.items():
+        if hide_empty and not flows:
+            continue
+        print(f"\n{titles.get(group, group.upper())}:")
+        if not flows:
+            print("  (none)")
+        for name, fn in flows.items():
+            doc = (fn.__doc__ or "").strip().splitlines()
+            print(f"  {name} — {doc[0].strip()}" if doc else f"  {name}")
+
+
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

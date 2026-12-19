@@ -38,6 +38,8 @@ share as-is. It contains:
   (`claim`, `patient`, `invoice`, `prescription`)
 - `flows[].summary` and `flows[].error` — free text that can quote field names,
   validation messages, and URLs
+- `flows[].last_exchange` — on a failed flow, its last request and response in
+  full: URLs, headers, cookies, CSRF tokens, request and response bodies
 - `runner_sha` — noCRUD's commit, harmless, but people confuse it with theirs
 
 The same applies, more so, to `perf/runs/*.ndjson`: every record carries `flow`

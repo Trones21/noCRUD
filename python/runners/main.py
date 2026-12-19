@@ -11,7 +11,6 @@ from utils.printing import (
     print_group_separator,
 )
 
-
 # Each runner prints exactly what it always did, and also returns a normalized
 # list of flow records so `--json` has something structured to write. Printing
 # and reporting stay separate on purpose: the terminal output is for a person
@@ -32,7 +31,9 @@ def request_flows_runners(flows, parallel=True, kind="request"):
     labelling them "request" would put a crud/request split into the results
     that nobody actually declared.
     """
-    return _run(flows, parallel, kind, format_req_flow_print, request_flows_runner_serial)
+    return _run(
+        flows, parallel, kind, format_req_flow_print, request_flows_runner_serial
+    )
 
 
 def _run(flows, parallel, kind, print_formatter, serial_runner):
@@ -43,22 +44,22 @@ def _run(flows, parallel, kind, print_formatter, serial_runner):
             buffered_results = pool.map(run_one, flows)
             print_buffered_results(buffered_results)
         return [
-            results.flow_record(name, kind, formatted, ms)
-            for name, formatted, _output, ms in buffered_results
+            results.flow_record(name, kind, formatted, ms, last_exchange)
+            for name, formatted, _output, ms, last_exchange in buffered_results
         ]
 
     serial_summary = serial_runner(flows)
     print_unbuffered_results(serial_summary)
     return [
-        results.flow_record(name, kind, formatted, ms)
-        for name, (formatted, ms) in serial_summary.items()
+        results.flow_record(name, kind, formatted, ms, last_exchange)
+        for name, (formatted, ms, last_exchange) in serial_summary.items()
     ]
 
 
 def print_buffered_results(results):
     # Output and summary collection
     formatted_results = {}
-    for flow_name, formatted_result, captured_output, _elapsed_ms in results:
+    for flow_name, formatted_result, captured_output, _elapsed_ms, _ex in results:
         print(captured_output)
         formatted_results[flow_name] = formatted_result
 
@@ -72,7 +73,7 @@ def print_buffered_results(results):
 def print_unbuffered_results(results):
     # We only print the summary b/c serial mode prints in real time
     print_group_separator("Results Summary")
-    for name, (result, _elapsed_ms) in results.items():
+    for name, (result, _elapsed_ms, _ex) in results.items():
         print(f"{name}: {result}")
 
 

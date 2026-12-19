@@ -21,6 +21,8 @@ import (
 	"net/http/cookiejar"
 	"net/url"
 	"os"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -50,6 +52,17 @@ type Options struct {
 	// defaults: the csrftoken cookie, echoed back as X-CSRFToken.
 	CSRFCookie string
 	CSRFHeader string
+	// Verbose prints traffic to Out: 1 every request (method, URL, headers
+	// with cookies, body), 2 every response as well. Zero means whatever
+	// NOCRUD_VERBOSE says, which is how the runner's -v/-vv reach every
+	// client without each flow passing it along. Nothing is masked: this is
+	// for dev and test backends, where the CSRF header or session cookie you
+	// actually sent is often the thing you're debugging.
+	Verbose int
+	// OnExchange, when set, is called after every request with what was sent
+	// and what came back. The runner uses it to attach a failing flow's last
+	// request and response to the --json results.
+	OnExchange func(Exchange)
 }
 
 // Client is one API session.
@@ -63,6 +76,8 @@ type Client struct {
 	csrfCookie string
 	csrfHeader string
 	headers    http.Header
+	verbose    int
+	onExchange func(Exchange)
 }
 
 // New builds a client with its own cookie jar.
@@ -97,7 +112,14 @@ func New(opts Options) (*Client, error) {
 		csrfHeader = "X-CSRFToken"
 	}
 
+	verbose := opts.Verbose
+	if verbose == 0 {
+		verbose, _ = strconv.Atoi(os.Getenv("NOCRUD_VERBOSE"))
+	}
+
 	return &Client{
+		verbose:    verbose,
+		onExchange: opts.OnExchange,
 		BaseURL:    baseURL,
 		http:       &http.Client{Jar: jar, Timeout: timeout},
 		out:        out,
@@ -351,10 +373,16 @@ func NewWithNewRandomUser(opts Options) (*Client, error) {
 
 // do performs one request: encode, send, decode, and report a non-2xx as an
 // *HTTPError with the body attached.
+//
+// Every method on Client goes through here, so it's the one place that sees
+// each request and response whole: where -v/-vv print them, and the place to
+// hook in anything else that should apply to every call.
 func (c *Client) do(method, url string, body any) (jsonx.Value, time.Duration, error) {
 	var reader io.Reader
+	var encoded []byte
 	if body != nil {
-		encoded, err := json.Marshal(body)
+		var err error
+		encoded, err = json.Marshal(body)
 		if err != nil {
 			return jsonx.Invalid(err), 0, fmt.Errorf("encoding request body: %w", err)
 		}
@@ -372,18 +400,29 @@ func (c *Client) do(method, url string, body any) (jsonx.Value, time.Duration, e
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
+	if c.verbose >= 1 {
+		c.printRequest(req, c.headersAsSent(req), encoded)
+	}
 
+	sentHeaders := c.headersAsSent(req)
 	start := time.Now()
 	res, err := c.http.Do(req)
 	if err != nil {
-		return jsonx.Invalid(err), time.Since(start), &ConnectionError{Method: method, URL: url, Err: err}
+		connErr := &ConnectionError{Method: method, URL: url, Err: err}
+		c.reportExchange(req, sentHeaders, encoded, nil, nil, time.Since(start), connErr)
+		return jsonx.Invalid(err), time.Since(start), connErr
 	}
 	defer res.Body.Close()
 
 	raw, err := io.ReadAll(res.Body)
 	elapsed := time.Since(start)
 	if err != nil {
+		c.reportExchange(req, sentHeaders, encoded, res, nil, elapsed, err)
 		return jsonx.Invalid(err), elapsed, err
+	}
+	c.reportExchange(req, sentHeaders, encoded, res, raw, elapsed, nil)
+	if c.verbose >= 2 {
+		c.printResponse(res, raw, elapsed)
 	}
 
 	// Refresh the CSRF header whenever the backend rotates the cookie.
@@ -408,6 +447,128 @@ func (c *Client) do(method, url string, body any) (jsonx.Value, time.Duration, e
 		return jsonx.New(nil), elapsed, nil
 	}
 	return jsonx.Unmarshal(raw), elapsed, nil
+}
+
+// headersAsSent is req's headers plus the cookies the jar is about to attach
+// (http.Client adds those to its own copy, so they aren't on req yet).
+func (c *Client) headersAsSent(req *http.Request) http.Header {
+	h := req.Header.Clone()
+	if cookies := c.http.Jar.Cookies(req.URL); len(cookies) > 0 {
+		parts := make([]string, len(cookies))
+		for i, ck := range cookies {
+			parts[i] = ck.Name + "=" + ck.Value
+		}
+		h.Set("Cookie", strings.Join(parts, "; "))
+	}
+	return h
+}
+
+// printRequest shows a request as it will go out.
+func (c *Client) printRequest(req *http.Request, h http.Header, body []byte) {
+	fmt.Fprintf(c.out, "→ %s %s\n", req.Method, req.URL)
+	printHeaders(c.out, h)
+	if len(body) > 0 {
+		fmt.Fprintf(c.out, "    %s\n", body)
+	}
+}
+
+func (c *Client) printResponse(res *http.Response, body []byte, elapsed time.Duration) {
+	fmt.Fprintf(c.out, "← %s (%.2f ms)\n", res.Status, float64(elapsed.Nanoseconds())/1e6)
+	printHeaders(c.out, res.Header)
+	if len(body) > 0 {
+		fmt.Fprintf(c.out, "    %s\n", bytes.TrimRight(body, "\n"))
+	}
+	fmt.Fprintln(c.out)
+}
+
+func printHeaders(w io.Writer, h http.Header) {
+	keys := make([]string, 0, len(h))
+	for k := range h {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		for _, v := range h[k] {
+			fmt.Fprintf(w, "    %s: %s\n", k, v)
+		}
+	}
+}
+
+// ============================================================================
+//  Exchanges
+// ============================================================================
+
+// MaxExchangeBody caps each body kept in an Exchange, so one big list
+// response can't swamp a results file. The cut is marked in the body.
+const MaxExchangeBody = 64 * 1024
+
+// Exchange is one request and what came back, as recorded for --json. The
+// shape matches the Python runner's.
+type Exchange struct {
+	Request  ExchangeRequest   `json:"request"`
+	Response *ExchangeResponse `json:"response"`
+	MS       float64           `json:"ms"`
+	// Error is set when there is no response to show — the backend couldn't
+	// be reached, or the body couldn't be read.
+	Error string `json:"error,omitempty"`
+}
+
+// ExchangeRequest is a request as sent, cookies included.
+type ExchangeRequest struct {
+	Method  string            `json:"method"`
+	URL     string            `json:"url"`
+	Headers map[string]string `json:"headers"`
+	Body    string            `json:"body,omitempty"`
+}
+
+// ExchangeResponse is the response as received.
+type ExchangeResponse struct {
+	Status  int               `json:"status"`
+	Reason  string            `json:"reason"`
+	Headers map[string]string `json:"headers"`
+	Body    string            `json:"body,omitempty"`
+}
+
+func (c *Client) reportExchange(req *http.Request, sent http.Header, body []byte, res *http.Response, raw []byte, elapsed time.Duration, err error) {
+	if c.onExchange == nil {
+		return
+	}
+	ex := Exchange{
+		Request: ExchangeRequest{
+			Method:  req.Method,
+			URL:     req.URL.String(),
+			Headers: flattenHeaders(sent),
+			Body:    capBody(body),
+		},
+		MS: float64(elapsed.Nanoseconds()) / 1e6,
+	}
+	if res != nil {
+		ex.Response = &ExchangeResponse{
+			Status:  res.StatusCode,
+			Reason:  strings.TrimSpace(strings.TrimPrefix(res.Status, strconv.Itoa(res.StatusCode))),
+			Headers: flattenHeaders(res.Header),
+			Body:    capBody(raw),
+		}
+	}
+	if err != nil {
+		ex.Error = err.Error()
+	}
+	c.onExchange(ex)
+}
+
+func flattenHeaders(h http.Header) map[string]string {
+	out := make(map[string]string, len(h))
+	for k, v := range h {
+		out[k] = strings.Join(v, ", ")
+	}
+	return out
+}
+
+func capBody(b []byte) string {
+	if len(b) <= MaxExchangeBody {
+		return string(b)
+	}
+	return fmt.Sprintf("%s…[truncated %d bytes]", b[:MaxExchangeBody], len(b)-MaxExchangeBody)
 }
 
 // record prints the inline timing and persists it for regression tracking.
